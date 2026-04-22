@@ -1,0 +1,50 @@
+version: "3.9"
+
+# AI Recruitment Platform — Docker Compose
+#
+# Usage:
+#   1. Copy .env.example to .env and fill in your values.
+#   2. docker compose up --build
+#
+# The processing service is the only containerised component.
+# The Next.js dashboard is typically run via `npm run dev` locally
+# or deployed to Vercel/similar in production.
+
+services:
+  processing-service:
+    build:
+      context: .
+      dockerfile: processing-service/Dockerfile
+    image: ai-recruitment/processing-service:latest
+    container_name: processing-service
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3001}:${PORT:-3001}"
+    env_file:
+      - .env
+    environment:
+      # Server
+      PORT: "${PORT:-3001}"
+
+      # LLM provider — "openai" (default) or "ollama"
+      LLM_PROVIDER: "${LLM_PROVIDER:-openai}"
+
+      # OpenAI — required when LLM_PROVIDER=openai
+      OPENAI_API_KEY: "${OPENAI_API_KEY}"
+
+      # Supabase — always required
+      SUPABASE_URL: "${SUPABASE_URL}"
+      SUPABASE_SERVICE_ROLE_KEY: "${SUPABASE_SERVICE_ROLE_KEY}"
+
+      # Supabase Storage bucket (default: resumes)
+      STORAGE_BUCKET: "${STORAGE_BUCKET:-resumes}"
+
+      # Ollama — only required when LLM_PROVIDER=ollama
+      OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://localhost:11434}"
+
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:${PORT:-3001}/metrics', (r) => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s

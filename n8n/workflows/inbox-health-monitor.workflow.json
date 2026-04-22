@@ -1,0 +1,282 @@
+{
+  "name": "Inbox Health Monitor",
+  "nodes": [
+    {
+      "id": "sticky-overview",
+      "name": "📋 Workflow Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-200, -320],
+      "parameters": {
+        "content": "## Inbox Health Monitor\n\nThis workflow runs on a schedule to verify that the monitored IMAP inbox is reachable.\nIf the health check endpoint reports a failure, an alert is emitted to the configured operations notification channel.\n\n**Flow:**\n1. Trigger every 5 minutes\n2. Build health check payload from environment variables\n3. Ping the IMAP health check endpoint\n4. Route on HTTP response status\n   - 200 → mark healthy (no-op)\n   - Non-200 / error → emit critical alert to ops webhook\n\n**Required Environment Variables:**\n- `IMAP_HOST` — IMAP server hostname (used in alert payload)\n- `IMAP_PORT` — IMAP server port (used in alert payload)\n- `INBOX_EMAIL` — Email address of the monitored inbox\n- `INBOX_HEALTH_CHECK_URL` — URL of the IMAP health check sidecar endpoint\n- `OPS_ALERT_WEBHOOK_URL` — Webhook URL for operations alerts (Slack, PagerDuty, etc.)",
+        "height": 300,
+        "width": 540,
+        "color": 7
+      }
+    },
+    {
+      "id": "sticky-trigger",
+      "name": "⏱ Schedule Section",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [400, -320],
+      "parameters": {
+        "content": "## Step 1: Schedule Trigger\n\nFires every **5 minutes** to satisfy Requirement 1.5:\n> IF the email inbox becomes unreachable for more than 5 minutes, THEN THE Pipeline SHALL emit an alert to the configured operations notification channel.",
+        "height": 140,
+        "width": 360,
+        "color": 4
+      }
+    },
+    {
+      "id": "sticky-health",
+      "name": "🔍 Health Check Section",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [400, -120],
+      "parameters": {
+        "content": "## Steps 2–4: Health Check\n\n1. **Check Inbox Health** — builds payload from env vars\n2. **Ping IMAP Inbox** — GET request to `INBOX_HEALTH_CHECK_URL`; `continueOnFail: true` so the workflow always continues\n3. **Check Health Response** — routes on HTTP status code\n   - Output 0 (`healthy`): status 200\n   - Output 1 (`unhealthy`): any other status or connection error",
+        "height": 160,
+        "width": 360,
+        "color": 4
+      }
+    },
+    {
+      "id": "sticky-alert",
+      "name": "🚨 Alert Section",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [400, 100],
+      "parameters": {
+        "content": "## Alert Path\n\nWhen the inbox is unreachable, a critical alert is POSTed to `OPS_ALERT_WEBHOOK_URL`.\n\nThe payload includes:\n- `alert`: `inbox_unreachable`\n- `inboxEmail`, `imapHost`, `severity`: `critical`\n- `message` and `timestamp`\n\nCompatible with Slack incoming webhooks, PagerDuty Events API v2, and similar services.",
+        "height": 160,
+        "width": 360,
+        "color": 1
+      }
+    },
+    {
+      "id": "node-schedule-trigger",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [200, 0],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "node-check-inbox-health",
+      "name": "Check Inbox Health",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [500, 0],
+      "parameters": {
+        "functionCode": "// Check Inbox Health\n// Reads IMAP connection details from environment variables and constructs\n// a health check payload to pass downstream.\n// The actual TCP/IMAP reachability check is performed by the HTTP Request node.\n\nconst inboxEmail = $env.INBOX_EMAIL || '';\nconst imapHost  = $env.IMAP_HOST  || '';\nconst imapPort  = $env.IMAP_PORT  || '993';\nconst checkedAt = new Date().toISOString();\n\nreturn [\n  {\n    json: {\n      inboxEmail,\n      imapHost,\n      imapPort,\n      checkedAt,\n      isHealthy: true\n    }\n  }\n];"
+      }
+    },
+    {
+      "id": "node-ping-imap",
+      "name": "Ping IMAP Inbox",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [800, 0],
+      "continueOnFail": true,
+      "parameters": {
+        "method": "GET",
+        "url": "={{$env.INBOX_HEALTH_CHECK_URL}}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "node-check-health-response",
+      "name": "Check Health Response",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [1100, 0],
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{$json.statusCode}}",
+                    "rightValue": 200,
+                    "operator": {
+                      "type": "number",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "healthy"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{$json.statusCode}}",
+                    "rightValue": 200,
+                    "operator": {
+                      "type": "number",
+                      "operation": "notEquals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "unhealthy"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "node-inbox-healthy",
+      "name": "Inbox Healthy",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3,
+      "position": [1400, -150],
+      "parameters": {
+        "mode": "manual",
+        "duplicateItem": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "status-field",
+              "name": "status",
+              "value": "healthy",
+              "type": "string"
+            },
+            {
+              "id": "message-field",
+              "name": "message",
+              "value": "Inbox is reachable",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "node-emit-alert",
+      "name": "Emit Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1400, 150],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.OPS_ALERT_WEBHOOK_URL}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={\n  \"alert\": \"inbox_unreachable\",\n  \"inboxEmail\": \"{{$env.INBOX_EMAIL}}\",\n  \"imapHost\": \"{{$env.IMAP_HOST}}\",\n  \"severity\": \"critical\",\n  \"message\": \"Email inbox has been unreachable. Immediate attention required.\",\n  \"timestamp\": \"{{$now.toISO()}}\"\n}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Check Inbox Health",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Inbox Health": {
+      "main": [
+        [
+          {
+            "node": "Ping IMAP Inbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ping IMAP Inbox": {
+      "main": [
+        [
+          {
+            "node": "Check Health Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Health Response": {
+      "main": [
+        [
+          {
+            "node": "Inbox Healthy",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Emit Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": ["recruitment", "monitoring"],
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": ""
+  }
+}

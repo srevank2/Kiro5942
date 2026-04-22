@@ -1,0 +1,361 @@
+{
+  "name": "Resume Ingestion - IMAP Monitoring",
+  "nodes": [
+    {
+      "id": "sticky-overview",
+      "name": "📋 Workflow Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-200, -300],
+      "parameters": {
+        "content": "## Resume Ingestion - IMAP Monitoring\n\nThis workflow monitors an IMAP inbox for incoming emails with resume attachments.\n\n**Flow:**\n1. Poll inbox every 60 seconds for unseen messages\n2. Filter attachments by MIME type (PDF/DOCX) and size (≤10 MB)\n3. Route valid attachments to storage + processing\n4. Reject invalid attachments with automated reply + webhook log\n\n**Required Credentials:**\n- `imapAccount` — IMAP inbox credentials\n- `smtpAccount` — SMTP credentials for sending replies\n\n**Required Environment Variables:**\n- `REJECTION_LOG_WEBHOOK_URL` — Webhook endpoint for rejection events\n- `PROCESSING_SERVICE_URL` — URL of the Processing Service `/process` endpoint\n- `SUPABASE_STORAGE_URL` — Supabase Storage upload endpoint\n- `SUPABASE_SERVICE_KEY` — Supabase service role key for storage uploads\n- `INBOX_ID` — UUID of the inbox_configs record for this workflow instance",
+        "height": 280,
+        "width": 500,
+        "color": 7
+      }
+    },
+    {
+      "id": "sticky-ingestion",
+      "name": "📥 Ingestion Section",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [100, -300],
+      "parameters": {
+        "content": "## Step 1: Email Trigger\n\nPolls the configured IMAP inbox every **60 seconds** for new unseen messages.\n\nEach execution fires once per new email. Attachments are available as binary data on the item.",
+        "height": 120,
+        "width": 320,
+        "color": 4
+      }
+    },
+    {
+      "id": "sticky-validation",
+      "name": "🔍 Validation Section",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [500, -300],
+      "parameters": {
+        "content": "## Step 2: Attachment Filter\n\nValidates each attachment:\n- **MIME type**: must be `application/pdf` or DOCX\n- **File size**: must be ≤ 10 MB (10,485,760 bytes)\n\nOutputs two branches:\n- `valid` — passes to storage upload\n- `invalid` — passes to rejection handler",
+        "height": 140,
+        "width": 320,
+        "color": 4
+      }
+    },
+    {
+      "id": "sticky-rejection",
+      "name": "❌ Rejection Section",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [500, 400],
+      "parameters": {
+        "content": "## Rejection Handling\n\nFor invalid/oversized attachments:\n1. **Send Email** — automated reply to sender explaining rejection reason\n2. **Log Rejection** — HTTP POST to webhook with structured event payload\n\nBoth nodes run in parallel after the switch routes to the invalid branch.",
+        "height": 140,
+        "width": 320,
+        "color": 1
+      }
+    },
+    {
+      "id": "sticky-processing",
+      "name": "✅ Processing Section",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [900, -300],
+      "parameters": {
+        "content": "## Step 3: Valid Attachment Processing\n\nFor valid attachments:\n1. **Upload to Supabase Storage** — stores original file, returns public URL\n2. **Enqueue for Processing** — HTTP POST to Processing Service with file metadata\n\nThe Processing Service handles text extraction, LLM parsing, and evaluation asynchronously.",
+        "height": 140,
+        "width": 340,
+        "color": 3
+      }
+    },
+    {
+      "id": "node-imap-trigger",
+      "name": "IMAP Email Trigger",
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2,
+      "position": [200, 0],
+      "credentials": {
+        "imap": {
+          "id": "{{$credentials.imapAccount}}",
+          "name": "IMAP Account"
+        }
+      },
+      "parameters": {
+        "mailbox": "INBOX",
+        "action": "read",
+        "downloadAttachments": true,
+        "options": {
+          "allowUnauthorizedCerts": false,
+          "customEmailConfig": "[\"UNSEEN\"]",
+          "markSeen": true
+        }
+      },
+      "polling": true,
+      "pollTimes": {
+        "item": [
+          {
+            "mode": "everyMinute"
+          }
+        ]
+      }
+    },
+    {
+      "id": "node-attachment-filter",
+      "name": "Attachment Filter",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [500, 0],
+      "parameters": {
+        "functionCode": "// Attachment Filter\n// Validates MIME type and file size for each email attachment.\n// Splits output into 'valid' and 'invalid' branches.\n\nconst ALLOWED_MIME_TYPES = [\n  'application/pdf',\n  'application/vnd.openxmlformats-officedocument.wordprocessingml.document'\n];\nconst MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB\n\nconst validItems = [];\nconst invalidItems = [];\n\nfor (const item of items) {\n  const emailData = item.json;\n  const attachments = emailData.attachments || [];\n  const senderEmail = emailData.from?.value?.[0]?.address || emailData.from || '';\n  const subject = emailData.subject || '(no subject)';\n  const receivedAt = emailData.date || new Date().toISOString();\n\n  if (attachments.length === 0) {\n    // No attachments at all\n    invalidItems.push({\n      json: {\n        senderEmail,\n        subject,\n        receivedAt,\n        fileName: null,\n        mimeType: null,\n        fileSize: null,\n        isValid: false,\n        rejectionReason: 'NO_VALID_ATTACHMENT',\n        rejectionMessage: 'Your email did not contain any PDF or DOCX attachment. Please re-send your resume as a PDF or DOCX file.'\n      }\n    });\n    continue;\n  }\n\n  let hasValidAttachment = false;\n\n  for (const attachment of attachments) {\n    const fileName = attachment.filename || attachment.name || 'unknown';\n    const mimeType = attachment.contentType || attachment.mimeType || '';\n    const fileSize = attachment.size || 0;\n\n    const isMimeValid = ALLOWED_MIME_TYPES.includes(mimeType);\n    const isSizeValid = fileSize <= MAX_FILE_SIZE_BYTES;\n\n    if (!isMimeValid) {\n      invalidItems.push({\n        json: {\n          senderEmail,\n          subject,\n          receivedAt,\n          fileName,\n          mimeType,\n          fileSize,\n          isValid: false,\n          rejectionReason: 'INVALID_MIME_TYPE',\n          rejectionMessage: `The attachment \"${fileName}\" is not a supported file type (${mimeType}). Please re-send your resume as a PDF or DOCX file.`\n        }\n      });\n    } else if (!isSizeValid) {\n      const fileSizeMB = (fileSize / (1024 * 1024)).toFixed(2);\n      invalidItems.push({\n        json: {\n          senderEmail,\n          subject,\n          receivedAt,\n          fileName,\n          mimeType,\n          fileSize,\n          isValid: false,\n          rejectionReason: 'FILE_TOO_LARGE',\n          rejectionMessage: `The attachment \"${fileName}\" (${fileSizeMB} MB) exceeds the maximum allowed size of 10 MB. Please compress your resume and re-send.`\n        }\n      });\n    } else {\n      hasValidAttachment = true;\n      validItems.push({\n        json: {\n          senderEmail,\n          subject,\n          receivedAt,\n          fileName,\n          mimeType,\n          fileSize,\n          isValid: true,\n          rejectionReason: null,\n          attachmentData: attachment\n        },\n        binary: item.binary\n      });\n    }\n  }\n\n  // If the email had attachments but none were valid PDF/DOCX\n  if (!hasValidAttachment && attachments.length > 0 && invalidItems.length === 0) {\n    invalidItems.push({\n      json: {\n        senderEmail,\n        subject,\n        receivedAt,\n        fileName: null,\n        mimeType: null,\n        fileSize: null,\n        isValid: false,\n        rejectionReason: 'NO_VALID_ATTACHMENT',\n        rejectionMessage: 'Your email did not contain a valid PDF or DOCX attachment. Please re-send your resume as a PDF or DOCX file.'\n      }\n    });\n  }\n}\n\n// Return both arrays; the Switch node downstream routes by isValid\nreturn [...validItems, ...invalidItems];"
+      }
+    },
+    {
+      "id": "node-router",
+      "name": "Route by Validity",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [800, 0],
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{$json.isValid}}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "valid"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{$json.isValid}}",
+                    "rightValue": false,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "false"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "invalid"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "node-upload-storage",
+      "name": "Upload to Supabase Storage",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1100, -150],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.SUPABASE_STORAGE_URL}}/storage/v1/object/resumes/{{$now.toMillis()}}-{{$json.fileName}}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.SUPABASE_SERVICE_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "={{$json.mimeType}}"
+            },
+            {
+              "name": "x-upsert",
+              "value": "true"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "={{$json.attachmentData.cid || 'data'}}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "node-enqueue-processing",
+      "name": "Enqueue for Processing",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1400, -150],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.PROCESSING_SERVICE_URL}}/process",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={\n  \"fileUrl\": \"{{$env.SUPABASE_STORAGE_URL}}/storage/v1/object/public/resumes/{{$now.toMillis()}}-{{$node['Attachment Filter'].json.fileName}}\",\n  \"fileName\": \"{{$node['Attachment Filter'].json.fileName}}\",\n  \"fileSize\": {{$node['Attachment Filter'].json.fileSize}},\n  \"mimeType\": \"{{$node['Attachment Filter'].json.mimeType}}\",\n  \"inboxId\": \"{{$env.INBOX_ID}}\",\n  \"senderEmail\": \"{{$node['Attachment Filter'].json.senderEmail}}\",\n  \"receivedAt\": \"{{$node['Attachment Filter'].json.receivedAt}}\"\n}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "node-send-rejection-email",
+      "name": "Send Rejection Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [1100, 200],
+      "credentials": {
+        "smtp": {
+          "id": "{{$credentials.smtpAccount}}",
+          "name": "SMTP Account"
+        }
+      },
+      "parameters": {
+        "fromEmail": "={{$env.REPLY_FROM_EMAIL}}",
+        "toEmail": "={{$json.senderEmail}}",
+        "subject": "=Re: {{$json.subject}} — Submission Issue",
+        "emailType": "text",
+        "message": "=Dear Applicant,\n\nThank you for your interest. Unfortunately, we were unable to process your recent submission.\n\nReason: {{$json.rejectionMessage}}\n\nPlease review the issue and re-submit your application. If you continue to experience problems, contact our recruitment team directly.\n\nBest regards,\nRecruitment Team\n\n---\nThis is an automated message. Please do not reply directly to this email.",
+        "options": {}
+      }
+    },
+    {
+      "id": "node-log-rejection",
+      "name": "Log Rejection Event",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1100, 400],
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.REJECTION_LOG_WEBHOOK_URL}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={\n  \"event\": \"attachment_rejected\",\n  \"senderEmail\": \"{{$json.senderEmail}}\",\n  \"subject\": \"{{$json.subject}}\",\n  \"fileName\": \"{{$json.fileName}}\",\n  \"rejectionReason\": \"{{$json.rejectionReason}}\",\n  \"timestamp\": \"{{$now.toISO()}}\"\n}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      }
+    }
+  ],
+  "connections": {
+    "IMAP Email Trigger": {
+      "main": [
+        [
+          {
+            "node": "Attachment Filter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attachment Filter": {
+      "main": [
+        [
+          {
+            "node": "Route by Validity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Validity": {
+      "main": [
+        [
+          {
+            "node": "Upload to Supabase Storage",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Rejection Email",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log Rejection Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload to Supabase Storage": {
+      "main": [
+        [
+          {
+            "node": "Enqueue for Processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "tags": ["recruitment", "ingestion"],
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": ""
+  }
+}

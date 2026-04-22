@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "CommonJS",
+    "moduleResolution": "node",
+    "lib": ["ES2022"],
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true,
+    "paths": {
+      "@ai-recruitment/shared": ["./shared/index.ts"],
+      "@ai-recruitment/shared/*": ["./shared/*"]
+    }
+  },
+  "exclude": ["node_modules", "**/dist", "**/node_modules"]
+}
